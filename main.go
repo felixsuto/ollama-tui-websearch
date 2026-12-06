@@ -142,6 +142,7 @@ type Config struct {
 	Backend       string   `json:"backend,omitempty"`        // "ollama" (default), "openrouter" or "openai"
 	OpenRouterKey string   `json:"openrouter_key,omitempty"` // plain text; the config file is only readable by you
 	OpenAIKey     string   `json:"openai_key,omitempty"`
+	TavilyKey     string   `json:"tavily_key,omitempty"`
 }
 
 type ChatMessage struct {
@@ -235,6 +236,9 @@ type model struct {
 	supportsTools    bool
 	useThinking      bool
 	useTools         bool
+	useWeb           bool
+	sentTools        bool
+	sentWeb          bool
 	modelMaxCtx      int // context tokens the current model supports (0 = unknown)
 	showThinking     bool
 
@@ -249,10 +253,12 @@ type model struct {
 	streamChan       chan OllamaGenerateRes
 	cancelStream     context.CancelFunc
 	isThinking       bool
-	genStart         time.Time // when the current reply was requested
-	gotOutput        bool      // true once the model has sent any text
+	genStart         time.Time  // when the current reply was requested
+	gotOutput        bool       // true once the model has sent any text
 	pendingCalls     []ToolCall // tools the model asked for during the current reply
-	toolRounds       int        // tool rounds used by the current answer
+	toolRun          chan struct{}
+	toolCalls        []ToolCall
+	toolRounds       int // tool rounds used by the current answer
 	autoScroll       bool
 	isSwitchingModel bool
 	deleteTarget     string // model waiting for a y/n delete confirmation
@@ -275,7 +281,7 @@ type model struct {
 	filter           string                // text the model list is filtered by
 	filterMode       bool                  // typing the filter right now?
 	filterInput      textinput.Model
-	keyInputs        [2]textinput.Model // OpenRouter key, OpenAI key (masked)
+	keyInputs        [3]textinput.Model // OpenRouter, OpenAI and Tavily keys (masked)
 	keyFocus         int
 	listError        string // why the model list is empty, if loading it failed
 	dirty            bool // streamed text waits for the next render tick
@@ -337,13 +343,20 @@ func loadConfig() Config {
 	return cfg
 }
 
-func saveConfig(cfg Config) {
+func saveConfig(cfg Config) error {
 	path := getConfigPath()
-	os.MkdirAll(filepath.Dir(path), 0700)
-	data, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
 	// The file can hold API keys, so only you may read it.
-	os.WriteFile(path, data, 0600)
-	os.Chmod(path, 0600)
+	if err := os.Chmod(path, 0600); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
 }
 
 // --- Misc Helpers ---
@@ -1245,9 +1258,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.dirty = false
 			if len(m.pendingCalls) > 0 {
-				// The model asked for tools: run them and let it carry on.
-				toolCmd := m.runPendingTools()
-				cmds = append(cmds, toolCmd)
+				if !m.sentTools {
+					if last := len(m.messages) - 1; last >= 0 && m.messages[last].Role == "AI" {
+						m.messages[last].ToolCalls = m.pendingCalls
+					}
+					for _, call := range m.pendingCalls {
+						m.messages = append(m.messages, ChatMessage{
+							Role: "Tool", ToolName: call.Function.Name, ToolCallID: call.ID,
+							Content: "error: tools were not available for this request",
+						})
+					}
+					m.pendingCalls = nil
+					m.statusMsg = "Model requested tools when none were available."
+					m.statusIsError = true
+					cmds = append(cmds, clearStatusCmd(5*time.Second))
+				} else {
+					// The model asked for tools: run them and let it carry on.
+					toolCmd := m.runPendingTools()
+					cmds = append(cmds, toolCmd)
+				}
 			} else if last := len(m.messages) - 1; last >= 0 && m.messages[last].Role == "AI" {
 				// Print how long the reply took under it.
 				m.messages[last].Elapsed = formatDuration(time.Since(m.genStart))
@@ -1257,6 +1286,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.viewport.GotoBottom()
 			}
 		}
+
+	case toolResultsMsg:
+		if m.toolRun == nil || msg.run != m.toolRun {
+			return m, nil
+		}
+		m.toolRun = nil
+		m.toolCalls = nil
+		if m.cancelStream != nil {
+			m.cancelStream()
+			m.cancelStream = nil
+		}
+		m.messages = append(m.messages, msg.results...)
+		m.toolRounds++
+		withTools := m.useTools && m.toolRounds < maxToolRounds
+		cmds = append(cmds, m.beginReply(nil, false, withTools))
 
 	case errMsg:
 		// Instead of crashing, show the error and return to the previous state
@@ -1532,15 +1576,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd := m.saveKeys()
 				return m, cmd
 			case "tab", "shift+tab", "up", "down":
-				m.keyFocus = 1 - m.keyFocus
+				step := 1
+				if msg.String() == "shift+tab" || msg.String() == "up" {
+					step = -1
+				}
+				m.keyFocus = (m.keyFocus + step + len(m.keyInputs)) % len(m.keyInputs)
 				m.focusKey()
 				return m, nil
 			case "enter":
-				if m.keyFocus == 1 {
+				if m.keyFocus == len(m.keyInputs)-1 {
 					cmd := m.saveKeys()
 					return m, cmd
 				}
-				m.keyFocus = 1
+				m.keyFocus++
 				m.focusKey()
 				return m, nil
 			}
@@ -1770,18 +1818,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.state == stateChat {
-			if msg.String() == "alt+s" && m.isThinking {
-				if m.cancelStream != nil {
-					m.cancelStream()
-				}
-				m.streamChan = nil // anything still in flight is ignored
-				m.pendingCalls = nil
-				m.isThinking = false
-				if last := len(m.messages) - 1; last >= 0 && m.messages[last].Role == "AI" {
-					m.messages[last].Content += " [Stopped by user]"
-					m.messages[last].Elapsed = formatDuration(time.Since(m.genStart))
-				}
-				m.updateViewport()
+			if msg.String() == "alt+s" && m.stopGeneration() {
 				return m, nil
 			}
 
@@ -1815,7 +1852,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.String() == "ctrl+y" {
 				if m.supportsTools {
 					m.useTools = !m.useTools
+					if !m.useTools && m.toolRun != nil {
+						m.stopGeneration()
+					}
 					m.statusMsg = fmt.Sprintf("Tools: %v", m.useTools)
+					m.statusIsError = false
 					cmds = append(cmds, clearStatusCmd(3 * time.Second))
 				} else {
 					m.statusMsg = "Sorry, this model does not support Tools."
@@ -1823,6 +1864,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, clearStatusCmd(5 * time.Second))
 				}
 				return m, tea.Batch(cmds...)
+			}
+			if msg.String() == "alt+w" {
+				if !m.supportsTools {
+					m.statusMsg = "Sorry, this model does not support Tools."
+					m.statusIsError = true
+				} else if !m.useWeb && m.webAPIKey() == "" {
+					m.statusMsg = "Add a Tavily key with Ctrl+K on the model screen, or set TAVILY_API_KEY."
+					m.statusIsError = true
+				} else {
+					m.useWeb = !m.useWeb
+					if !m.useWeb && m.toolRun != nil {
+						m.stopGeneration()
+					}
+					m.statusMsg = fmt.Sprintf("Web: %v", m.useWeb)
+					m.statusIsError = false
+				}
+				return m, clearStatusCmd(5 * time.Second)
 			}
 
 			if msg.String() == "alt+t" {
@@ -2478,7 +2536,7 @@ func (m model) View() string {
 			listHelp += " • Ctrl+T Think"
 		}
 		if m.supportsTools {
-			listHelp += " • Ctrl+Y Tools"
+			listHelp += " • Ctrl+Y Tools • Alt+W Web"
 		}
 		statusText = lipgloss.NewStyle().Foreground(colorPurple).Render(listHelp)
 	} else {
@@ -2490,7 +2548,7 @@ func (m model) View() string {
 			chatHelp += " • Ctrl+T Think • Alt+T View Thoughts"
 		}
 		if m.supportsTools {
-			chatHelp += " • Ctrl+Y for Tooling mode"
+			chatHelp += " • Ctrl+Y Tools • Alt+W Web"
 		}
 		statusText = chatHelp
 	}
@@ -2587,8 +2645,8 @@ func main() {
 	hi.SetHeight(1)
 	hi.ShowLineNumbers = false
 
-	var kInputs [2]textinput.Model
-	keyPlaceholders := [2]string{"sk-or-v1-...", "sk-..."}
+	var kInputs [3]textinput.Model
+	keyPlaceholders := [3]string{"sk-or-v1-...", "sk-...", "tvly-..."}
 	for i := range kInputs {
 		kInputs[i] = newKeyInput(keyPlaceholders[i])
 	}

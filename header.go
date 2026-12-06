@@ -76,6 +76,15 @@ func (m model) headerView(modelName string) string {
 		}
 		badges = append(badges, style.Render("🛠️ Tools "+word))
 		icons = append(icons, style.Render("🛠️"))
+
+		style, word = gray, "OFF"
+		if m.useWeb && m.useTools {
+			style, word = lipgloss.NewStyle().Foreground(colorGreen), "ON"
+		} else if m.useWeb {
+			word = "PAUSED"
+		}
+		badges = append(badges, style.Render("🌐 Web "+word))
+		icons = append(icons, style.Render("🌐"))
 	}
 
 	// Small windows: everything on one line.

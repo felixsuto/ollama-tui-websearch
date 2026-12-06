@@ -93,7 +93,7 @@ Born out of a desire to ditch heavy Electron apps and web browsers, **Ollama-TUI
 
 ### 🛠️ Tools
 
-When the model supports tool calling (toggle with `Ctrl+Y`), the AI can use these tools. They all run locally on your machine and are read-only:
+When the model supports tool calling (toggle with `Ctrl+Y`), the AI can use these read-only local tools:
 
 | Tool | What it does |
 | --- | --- |
@@ -103,6 +103,30 @@ When the model supports tool calling (toggle with `Ctrl+Y`), the AI can use thes
 | `read_file` | Reads a text file (first 20,000 characters), limited to the same folder |
 
 File tools never show hidden files or folders (like `.env` or `.ssh`), refuse paths outside the start folder (also through symlinks), and reject binary files. Each answer may use up to 5 rounds of tool calls.
+
+#### Web search and fetch
+
+Web tools are separate from the local tools and are **off by default**. Create a [Tavily API key](https://app.tavily.com/), press `Ctrl+K` on the model screen, enter it in the masked Tavily field and press `Ctrl+S`. The key is saved in your user-only config file and works across restarts, including desktop shortcuts. Alternatively, set `TAVILY_API_KEY` in the environment; a saved key takes precedence. Clear the field and save to remove the saved key.
+
+In chat, press `Alt+W` to enable or disable Web. `Ctrl+Y` must also be on, and the selected model must support tools. Web remains enabled when switching models during the same app session; the toggle is not saved across restarts.
+
+For example, in Bash:
+
+```bash
+read -rsp "Tavily API key: " TAVILY_API_KEY
+echo
+export TAVILY_API_KEY
+go run .
+```
+
+| Tool | What it does |
+| --- | --- |
+| `web_search` | Searches the web and returns titles, URLs and snippets |
+| `web_fetch` | Fetches the readable content of a public HTTP(S) URL |
+
+Both tools use Tavily's **hosted** APIs, even with a local model. Search queries and requested URLs are sent to Tavily; results can be sent to a cloud model and included in saved chat history or exports. Web content is untrusted and may contain misleading instructions. Responses are limited in size, and `Alt+S` cancels a running request. Turning Web or Tools off during tool execution stops the current reply; turning Web off does not remove earlier results from the conversation.
+
+The app uses basic search and extraction to limit credit usage. Tavily offers a free monthly allowance; check its current [pricing and credit limits](https://docs.tavily.com/documentation/api-credits). If your allowance runs out, check your Tavily account's usage and billing settings.
 
 ### 📎 Attachments
 
@@ -230,6 +254,7 @@ Ollama-TUI uses a modal interface. You are either in Chat Mode (typing) or List 
 | Alt + T | Chat | Toggle the display of the model's thinking process |
 | Ctrl + T | Any | Toggle Thinking mode (if supported by the model) |
 | Ctrl + Y | Any | Toggle Tooling mode (if supported by the model) |
+| Alt + W | Any | Toggle hosted web search and fetch (requires a saved Tavily key or `TAVILY_API_KEY`, and Tooling mode) |
 | w / z / s | List | Scroll up / down (Supports AZERTY & QWERTY) |
 | Up / Down | List | Select a specific message |
 | Shift + C | List | Copy the selected message to clipboard |

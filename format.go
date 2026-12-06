@@ -22,6 +22,9 @@ func tickCmd(ch chan OllamaGenerateRes) tea.Cmd {
 // model can take a while, or even swap if it doesn't fit in RAM); afterwards it
 // just shows how long the reply has been running.
 func (m model) generatingStatus() string {
+	if m.toolRun != nil {
+		return "Running tools... (Alt+S to stop)"
+	}
 	secs := int(time.Since(m.genStart).Seconds())
 	if m.gotOutput {
 		return fmt.Sprintf("Generating... %ds (Alt+S to stop)", secs)

@@ -476,7 +476,7 @@ func TestToolCurrentTime(t *testing.T) {
 }
 
 func TestToolDefs(t *testing.T) {
-	defs := toolDefs()
+	defs := toolDefsFor(false)
 	if len(defs) != len(toolSpecs) {
 		t.Fatalf("got %d definitions for %d tools", len(defs), len(toolSpecs))
 	}

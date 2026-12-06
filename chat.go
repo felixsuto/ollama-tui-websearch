@@ -39,10 +39,22 @@ func (m *model) stopGeneration() bool {
 	}
 	if m.cancelStream != nil {
 		m.cancelStream()
+		m.cancelStream = nil
 	}
 	m.streamChan = nil // anything still in flight is ignored
 	m.pendingCalls = nil
 	m.isThinking = false
+	if m.toolRun != nil {
+		m.toolRun = nil
+		for _, c := range m.toolCalls {
+			m.messages = append(m.messages, ChatMessage{
+				Role: "Tool", ToolName: c.Function.Name, ToolCallID: c.ID,
+				Content: "error: tool execution stopped by user",
+			})
+		}
+		m.toolCalls = nil
+		m.messages = append(m.messages, ChatMessage{Role: "System", Content: "Stopped by user."})
+	}
 	if last := len(m.messages) - 1; last >= 0 && m.messages[last].Role == "AI" {
 		m.messages[last].Content += " [Stopped by user]"
 		m.messages[last].Elapsed = formatDuration(time.Since(m.genStart))

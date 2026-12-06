@@ -125,6 +125,7 @@ func (m *model) reloadModels() tea.Cmd {
 	}
 	return startOllama(m.host)
 }
+
 // switchBackend moves on to the next backend and loads its models.
 func (m *model) switchBackend() tea.Cmd {
 	switch m.backend {
@@ -216,6 +217,7 @@ func newKeyInput(placeholder string) textinput.Model {
 func (m *model) openKeys() {
 	m.keyInputs[0].SetValue(m.config.OpenRouterKey)
 	m.keyInputs[1].SetValue(m.config.OpenAIKey)
+	m.keyInputs[2].SetValue(m.config.TavilyKey)
 	m.keyFocus = 0
 	m.focusKey()
 	m.state = stateAPIKeys
@@ -236,9 +238,16 @@ func (m *model) closeKeys() {
 }
 
 func (m *model) saveKeys() tea.Cmd {
-	m.config.OpenRouterKey = strings.TrimSpace(m.keyInputs[0].Value())
-	m.config.OpenAIKey = strings.TrimSpace(m.keyInputs[1].Value())
-	saveConfig(m.config)
+	cfg := m.config
+	cfg.OpenRouterKey = strings.TrimSpace(m.keyInputs[0].Value())
+	cfg.OpenAIKey = strings.TrimSpace(m.keyInputs[1].Value())
+	cfg.TavilyKey = strings.TrimSpace(m.keyInputs[2].Value())
+	if err := saveConfig(cfg); err != nil {
+		m.statusMsg = "Failed to save API keys: " + err.Error()
+		m.statusIsError = true
+		return clearStatusCmd(5 * time.Second)
+	}
+	m.config = cfg
 	m.closeKeys()
 	m.statusMsg = "API keys saved."
 	m.statusIsError = false
@@ -276,7 +285,10 @@ func (m model) keysScreen() string {
 		label(1, "OpenAI") + "  " + status(m.keyInputs[1].Value(), "OPENAI_API_KEY") + gray.Render("   platform.openai.com/api-keys"),
 		m.keyInputs[1].View(),
 		"",
-		gray.Render("Keys are saved as plain text in " + getConfigPath() + " (only you can read that file).\nYou can also set the OPENROUTER_API_KEY / OPENAI_API_KEY environment variables.\nLeave a field empty to remove its key.\n\nTab: switch field • Enter: next field (saves on the last) • Ctrl+S: save • Esc: cancel"),
+		label(2, "Tavily (web search and fetch)") + "  " + status(m.keyInputs[2].Value(), "TAVILY_API_KEY") + gray.Render("   app.tavily.com"),
+		m.keyInputs[2].View(),
+		"",
+		gray.Render("Keys are saved as plain text in " + getConfigPath() + " (only you can read that file).\nYou can also set OPENROUTER_API_KEY / OPENAI_API_KEY / TAVILY_API_KEY.\nLeave a field empty to remove its saved key (the environment fallback still applies).\n\nTab: switch field • Enter: next field (saves on the last) • Ctrl+S: save • Esc: cancel"),
 	}
 	if sl := m.statusLine(); sl != "" {
 		rows = append(rows, "", sl)

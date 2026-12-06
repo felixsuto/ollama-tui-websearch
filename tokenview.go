@@ -74,7 +74,7 @@ func (m model) toolDefEntry() (dumpEntry, bool) {
 	if !m.useTools || !m.supportsTools {
 		return dumpEntry{}, false
 	}
-	data, err := json.Marshal(toolDefs())
+	data, err := json.Marshal(toolDefsFor(m.useWeb))
 	if err != nil {
 		return dumpEntry{}, false
 	}

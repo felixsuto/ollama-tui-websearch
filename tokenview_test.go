@@ -71,6 +71,19 @@ func TestDumpLinesToolDefsAndServerCount(t *testing.T) {
 	}
 }
 
+func TestToolDefEntryRespectsWebToggle(t *testing.T) {
+	m := model{useTools: true, supportsTools: true}
+	local, ok := m.toolDefEntry()
+	if !ok || strings.Contains(strings.Join(local.tokens, ""), "web_search") {
+		t.Fatal("web definitions must be omitted when web is off")
+	}
+	m.useWeb = true
+	web, ok := m.toolDefEntry()
+	if !ok || !strings.Contains(strings.Join(web.tokens, ""), "web_search") || !strings.Contains(strings.Join(web.tokens, ""), "web_fetch") {
+		t.Fatal("web definitions must be included when web is on")
+	}
+}
+
 func TestRequestBlockLines(t *testing.T) {
 	msgs := buildChatMessages([]ChatMessage{{Role: "You", Content: "hi there"}}, "Be brief.", nil)
 	out := strings.Join(requestBlockLines(msgs, true), "\n")

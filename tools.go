@@ -31,8 +31,10 @@ func (m *model) beginReply(images []string, fresh, withTools bool) tea.Cmd {
 		thinkPtr = &think
 	}
 	var defs []ToolDef
-	if withTools && m.supportsTools {
-		defs = toolDefs()
+	m.sentTools = withTools && m.supportsTools
+	m.sentWeb = m.sentTools && m.useWeb
+	if m.sentTools {
+		defs = toolDefsFor(m.sentWeb)
 	}
 
 	m.selectedMsg = -1
@@ -64,8 +66,12 @@ func (m *model) beginReply(images []string, fresh, withTools bool) tea.Cmd {
 	return tea.Batch(gen, waitForStream(ch), tickCmd(ch), renderTickCmd(ch))
 }
 
-// runPendingTools runs the tools the model asked for, adds their results to
-// the chat, and starts the model's follow-up answer.
+type toolResultsMsg struct {
+	run     chan struct{}
+	results []ChatMessage
+}
+
+// runPendingTools starts the requested tools without blocking the UI.
 func (m *model) runPendingTools() tea.Cmd {
 	calls := m.pendingCalls
 	m.pendingCalls = nil
@@ -73,19 +79,37 @@ func (m *model) runPendingTools() tea.Cmd {
 	if last := len(m.messages) - 1; last >= 0 && m.messages[last].Role == "AI" {
 		m.messages[last].ToolCalls = calls
 	}
-	for _, c := range calls {
-		m.messages = append(m.messages, ChatMessage{
-			Role:     "Tool",
-			ToolName: c.Function.Name,
-			ToolCallID: c.ID,
-			Content:  runTool(c.Function.Name, c.Function.Arguments),
-		})
+	allowTools := m.sentTools && m.useTools && m.supportsTools
+	allowWeb := allowTools && m.sentWeb && m.useWeb
+	key := m.webAPIKey()
+	ctx, cancel := context.WithCancel(context.Background())
+	run := make(chan struct{})
+	m.toolRun, m.toolCalls = run, calls
+	m.cancelStream = cancel
+	m.isThinking = true
+	return func() tea.Msg {
+		results := make([]ChatMessage, 0, len(calls))
+		for _, c := range calls {
+			if ctx.Err() != nil {
+				break
+			}
+			var content string
+			switch {
+			case !allowTools:
+				content = "error: tools are disabled"
+			case isWebTool(c.Function.Name) && !allowWeb:
+				content = "error: web tools are disabled"
+			case isWebTool(c.Function.Name):
+				content = runWebTool(ctx, key, c.Function.Name, c.Function.Arguments)
+			default:
+				content = runTool(c.Function.Name, c.Function.Arguments)
+			}
+			results = append(results, ChatMessage{
+				Role: "Tool", ToolName: c.Function.Name, ToolCallID: c.ID, Content: content,
+			})
+		}
+		return toolResultsMsg{run: run, results: results}
 	}
-
-	// After a few rounds the model gets no tools any more, so it has to answer.
-	withTools := m.toolRounds < maxToolRounds
-	m.toolRounds++
-	return m.beginReply(nil, false, withTools)
 }
 
 // shorten squeezes text onto one line and cuts it to at most max characters.
@@ -154,10 +178,14 @@ var toolSpecs = []toolSpec{
 	},
 }
 
-// toolDefs describes every tool to the model.
-func toolDefs() []ToolDef {
-	defs := make([]ToolDef, 0, len(toolSpecs))
-	for _, t := range toolSpecs {
+// toolDefsFor describes the enabled tools to the model.
+func toolDefsFor(web bool) []ToolDef {
+	specs := append([]toolSpec(nil), toolSpecs...)
+	if web {
+		specs = append(specs, webToolSpecs...)
+	}
+	defs := make([]ToolDef, 0, len(specs))
+	for _, t := range specs {
 		required := t.required
 		if required == nil {
 			required = []string{}

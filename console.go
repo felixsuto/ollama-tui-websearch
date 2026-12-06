@@ -320,6 +320,7 @@ func (m model) statusLines() []string {
 		"Server:     " + m.endpointLabel(),
 		"Model:      " + m.currentModelName(),
 		fmt.Sprintf("Abilities:  vision=%v  thinking=%v  tools=%v", m.supportsVision, m.supportsThinking, m.supportsTools),
+		fmt.Sprintf("Modes:      tools=%v  web=%v (web requires tools)", m.useTools, m.useWeb),
 		fmt.Sprintf("Context:    ~%d / %d tokens (%.0f%%)", used, m.effectiveCtx(), pct),
 		fmt.Sprintf("Chat:       %d messages", len(m.messages)),
 	}
