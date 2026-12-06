@@ -1,5 +1,7 @@
 # Ollama-TUI 🦙💻
 
+> **Fork disclaimer:** This is a fork of [AMC-official/Ollama-tui](https://github.com/AMC-official/Ollama-tui) that adds toggleable, Tavily-based web search and fetch tools. The changes in this fork were implemented by AI.
+
 <p align="center">
   <img src="https://github.com/AMC-official/Ollama-tui/raw/main/assets/ollama-tui-logo.svg" alt="Ollama-TUI ASCII Icon" width="180" />
 </p>
